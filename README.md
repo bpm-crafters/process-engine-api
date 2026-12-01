@@ -29,8 +29,22 @@ The API consists of different parts independent of each other:
 - Service Task Completion API - see Process Engine Worker below
 - User Task Completion API
 - User Task Modification API
+- Lifecycle Support
 - User Task Support - a helpful component for simple user task management
 
+## Process Engine API Testing
+
+The process engine independent testing library, providing JGiven BDD Process tests:
+
+- [Process Engine API Testing](https://github.com/bpm-crafters/process-engine-api-testing) [![Maven Central Version](https://img.shields.io/maven-central/v/dev.bpm-crafters.process-engine-api-testing/process-engine-api-testing-root)](https://maven-badges.herokuapp.com/maven-central/dev.bpm-crafters.process-engine-api-testing/process-engine-api-testing-root)
+
+## Lifecycle Bridges
+
+Process Engine provides Lifecycle Support for the following ecosystems:
+
+- [Process Engine API Lifecycle Spring Boot](https://github.com/bpm-crafters/process-engine-api-lifecycle-springboot) [![Maven Central Version](https://img.shields.io/maven-central/v/dev.bpm-crafters.process-engine-api/process-engine-api-lifecycle-spring-boot)](https://central.sonatype.com/artifact/dev.bpm-crafters.process-engine-api/process-engine-api-lifecycle-spring-boot)
+
+- [Process Engine API Lifecycle Quarkus](https://github.com/bpm-crafters/process-engine-api-lifecycle-quarkus) [![Maven Central Version](https://img.shields.io/maven-central/v/dev.bpm-crafters.process-engine-api/process-engine-api-lifecycle-quarkus)](https://central.sonatype.com/artifact/dev.bpm-crafters.process-engine-api/process-engine-api-lifecycle-quarkus)
 
 ## Available Engine Adapters
 
@@ -64,6 +78,8 @@ If you want to try the API, please refer to one of the adapter implementations m
 | Complete service task          | ✅           | ✅         | ✅    | ✅  | ✅                 | ✅               |
 | Complete service task by error | ✅           | ✅         | ✅    | ✅  | ✅                 | ✅               |
 | Fail service task              | ✅           | ✅         | ✅    | ✅  | ✅                 | ✅               |
+| Lifecycle Support              | ✅           | ✅         | 🚧    | ✅  | 🚧                 | 🚧               |
+
 
 *✅ supported · 🚧 in development · ❌ not supported*
 
