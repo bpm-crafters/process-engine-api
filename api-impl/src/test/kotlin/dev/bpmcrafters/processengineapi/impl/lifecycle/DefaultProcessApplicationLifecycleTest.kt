@@ -227,32 +227,37 @@ internal class DefaultProcessApplicationLifecycleTest {
   fun `blocks startup but permits shutdown when a startup participant fails`(output: CapturedOutput) {
     val lifecycle = DefaultProcessApplicationLifecycle()
     val calls = mutableListOf<String>()
+    val startupFailure = IllegalStateException("registration failed")
     lifecycle.register(participant(ProcessApplicationPhase.INFRASTRUCTURE_READY) {
-      throw IllegalStateException("registration failed")
+      throw startupFailure
     })
     lifecycle.register(participant(ProcessApplicationPhase.RUNNING) { calls += "running" })
     lifecycle.register(participant(ProcessApplicationPhase.STOPPING) { context ->
       calls += "stopping"
-      assertThat(context.getStartupFailure()).hasMessage("registration failed")
+      assertThat(context.getStartupFailure()).isSameAs(startupFailure)
     })
     lifecycle.register(participant(ProcessApplicationPhase.STOPPED) { context ->
       calls += "stopped"
-      assertThat(context.getStartupFailure()).hasMessage("registration failed")
+      assertThat(context.getStartupFailure()).isSameAs(startupFailure)
     })
 
-    assertThatIllegalStateException().isThrownBy {
+    val failure = catchThrowable {
       lifecycle.transitionTo(ProcessApplicationPhase.INFRASTRUCTURE_READY)
-    }.withMessage("registration failed")
+    }
+
+    assertThat(failure).isSameAs(startupFailure).hasMessage("registration failed")
 
     assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.NOT_STARTED)
     assertThat(output.all).contains(
       "PROCESS-ENGINE-API-LIFECYCLE-003: Lifecycle phase " +
         "INFRASTRUCTURE_READY (${ProcessApplicationPhase.INFRASTRUCTURE_READY}) participant"
     )
-    assertThatIllegalStateException().isThrownBy {
+    val rejected = catchThrowable {
       lifecycle.transitionTo(ProcessApplicationPhase.INFRASTRUCTURE_READY)
-    }.withMessage("Lifecycle is unusable after a participant failed during startup")
-      .withCauseInstanceOf(IllegalStateException::class.java)
+    }
+    assertThat(rejected).isInstanceOf(IllegalStateException::class.java)
+      .hasMessage("Lifecycle is unusable after a participant failed during startup")
+    assertThat(rejected?.cause).isSameAs(startupFailure)
 
     lifecycle.transitionTo(ProcessApplicationPhase.STOPPED)
 
@@ -261,14 +266,84 @@ internal class DefaultProcessApplicationLifecycleTest {
   }
 
   @Test
+  fun `shuts down without replaying startup after a running participant throws an error`() {
+    val lifecycle = DefaultProcessApplicationLifecycle()
+    val registrationContext = TaskSubscriptionRegistrationContext(taskSubscriptionApi)
+    val startupError = AssertionError("running failed")
+    val calls = mutableListOf<String>()
+    val shutdownFailures = mutableListOf<Exception?>()
+    lifecycle.register(participant(ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION) { calls += "registration" })
+    lifecycle.register(participant(ProcessApplicationPhase.RUNNING) {
+      calls += "failing-running"
+      throw startupError
+    })
+    lifecycle.register(participant(ProcessApplicationPhase.RUNNING) { calls += "remaining-running" })
+    lifecycle.register(participant(ProcessApplicationPhase.STOPPING) { context ->
+      calls += "stopping"
+      shutdownFailures += context.getStartupFailure()
+    })
+    lifecycle.register(participant(ProcessApplicationPhase.STOPPED) { context ->
+      calls += "stopped"
+      shutdownFailures += context.getStartupFailure()
+    })
+
+    val failure = catchThrowable {
+      lifecycle.transitionTo(ProcessApplicationPhase.RUNNING, registrationContext)
+    }
+
+    assertThat(failure).isSameAs(startupError)
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.SUBSCRIPTIONS_REGISTERED)
+
+    val rejected = catchThrowable {
+      lifecycle.transitionTo(ProcessApplicationPhase.RUNNING)
+    }
+
+    assertThat(rejected).isInstanceOf(IllegalStateException::class.java)
+    assertThat(rejected?.cause).isSameAs(startupError)
+    assertThat(calls).containsExactly("registration", "failing-running")
+
+    lifecycle.transitionTo(ProcessApplicationPhase.STOPPED)
+
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.STOPPED)
+    assertThat(shutdownFailures).hasSize(2)
+    val wrapper = shutdownFailures.first()
+    assertThat(wrapper?.cause).isSameAs(startupError)
+    assertThat(shutdownFailures.last()).isSameAs(wrapper)
+
+    lifecycle.transitionTo(ProcessApplicationPhase.STOPPED)
+
+    assertThat(calls).containsExactly("registration", "failing-running", "stopping", "stopped")
+  }
+
+  @Test
+  fun `rethrows the original startup failure when logging it fails`() {
+    val lifecycle = DefaultProcessApplicationLifecycle()
+    val startupFailure = UnprintableParticipantError()
+    lifecycle.register(participant(ProcessApplicationPhase.INFRASTRUCTURE_READY) { throw startupFailure })
+
+    val failure = catchThrowable {
+      lifecycle.transitionTo(ProcessApplicationPhase.INFRASTRUCTURE_READY)
+    }
+
+    assertThat(failure).isSameAs(startupFailure)
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.NOT_STARTED)
+  }
+
+  @Test
   fun `continues shutdown after participant failures and reports them together`() {
     val lifecycle = DefaultProcessApplicationLifecycle()
     val calls = mutableListOf<String>()
+    val stopException = IllegalStateException("stop failed")
+    val stopError = AssertionError("stop failed with an error")
     lifecycle.register(participant(ProcessApplicationPhase.STOPPING) {
       calls += "failing-stop"
-      throw IllegalStateException("stop failed")
+      throw stopException
     })
-    lifecycle.register(participant(ProcessApplicationPhase.STOPPING) { calls += "second-stop" })
+    lifecycle.register(participant(ProcessApplicationPhase.STOPPING) {
+      calls += "error-stop"
+      throw stopError
+    })
+    lifecycle.register(participant(ProcessApplicationPhase.STOPPING) { calls += "last-stop" })
     lifecycle.register(participant(ProcessApplicationPhase.STOPPED) { calls += "stopped" })
 
     lifecycle.transitionTo(
@@ -282,11 +357,40 @@ internal class DefaultProcessApplicationLifecycleTest {
 
     assertThat(failure).isInstanceOf(IllegalStateException::class.java)
       .hasMessage("One or more lifecycle participants failed during shutdown")
-    assertThat(failure!!.suppressed).hasSize(1)
-    assertThat(failure.suppressed.single().message).isEqualTo("stop failed")
+    assertThat(failure!!.suppressed).hasSize(2)
+    assertThat(failure.suppressed[0]).isSameAs(stopException)
+    assertThat(failure.suppressed[1]).isSameAs(stopError)
 
-    assertThat(calls).containsExactly("failing-stop", "second-stop", "stopped")
+    assertThat(calls).containsExactly("failing-stop", "error-stop", "last-stop", "stopped")
     assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.STOPPED)
+  }
+
+  @Test
+  fun `finishes shutdown and reports the original participant failure when logging it fails`() {
+    val lifecycle = DefaultProcessApplicationLifecycle()
+    val stopFailure = UnprintableParticipantError()
+    val calls = mutableListOf<String>()
+    lifecycle.register(participant(ProcessApplicationPhase.STOPPING) { throw stopFailure })
+    lifecycle.register(participant(ProcessApplicationPhase.STOPPING) { calls += "stopping" })
+    lifecycle.register(participant(ProcessApplicationPhase.STOPPED) { calls += "stopped" })
+    lifecycle.transitionTo(ProcessApplicationPhase.RUNNING, TaskSubscriptionRegistrationContext(taskSubscriptionApi))
+
+    val failure = catchThrowable {
+      lifecycle.transitionTo(ProcessApplicationPhase.STOPPED)
+    }
+
+    assertThat(failure).isInstanceOf(IllegalStateException::class.java)
+      .hasMessage("One or more lifecycle participants failed during shutdown")
+    assertThat(failure!!.suppressed).hasSize(1)
+    assertThat(failure.suppressed.single()).isSameAs(stopFailure)
+    assertThat(calls).containsExactly("stopping", "stopped")
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.STOPPED)
+  }
+
+  private class UnprintableParticipantError : AssertionError("participant failed") {
+    override fun printStackTrace(s: PrintStream) {
+      throw IllegalArgumentException("cannot render participant failure")
+    }
   }
 
   private fun participant(
