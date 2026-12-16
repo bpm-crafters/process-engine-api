@@ -27,9 +27,13 @@ class DefaultProcessApplicationLifecycle : ProcessApplicationLifecycle {
     )
   }
 
+  private class StartupFailure(val original: Throwable) {
+    val contextException = original as? Exception ?: Exception("A lifecycle participant failed during startup", original)
+  }
+
   private val participants = mutableListOf<ProcessApplicationLifecycleParticipant>()
   private var transitioning = false
-  private var startupFailure: Exception? = null
+  private var startupFailure: StartupFailure? = null
 
   @Volatile
   private var phase: Int = ProcessApplicationPhase.NOT_STARTED
@@ -85,7 +89,7 @@ class DefaultProcessApplicationLifecycle : ProcessApplicationLifecycle {
 
     transitioning = true
     try {
-      val failures = mutableListOf<Exception>()
+      val failures = mutableListOf<Throwable>()
       namedPhases
         .filter { it in (phase + 1)..targetPhase && (startupFailure == null || it >= ProcessApplicationPhase.STOPPING) }
         .forEach { namedPhase ->
@@ -106,7 +110,7 @@ class DefaultProcessApplicationLifecycle : ProcessApplicationLifecycle {
     namedPhase: Int,
     targetContext: ProcessApplicationLifecycleContext,
     registrationContext: TaskSubscriptionRegistrationContext?
-  ): List<Exception> {
+  ): List<Throwable> {
     val context = if (namedPhase == ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION) {
       checkNotNull(registrationContext) {
         "Lifecycle transition to phase ${describe(targetContext.getPhase())} requires a TaskSubscriptionRegistrationContext"
@@ -114,7 +118,7 @@ class DefaultProcessApplicationLifecycle : ProcessApplicationLifecycle {
     } else if (namedPhase == targetContext.getPhase() && startupFailure == null) {
       targetContext
     } else {
-      ProcessApplicationLifecycleContext(namedPhase, startupFailure)
+      ProcessApplicationLifecycleContext(namedPhase, startupFailure?.contextException)
     }
     enter(namedPhase)
     val failures = dispatch(namedPhase, context)
@@ -122,15 +126,19 @@ class DefaultProcessApplicationLifecycle : ProcessApplicationLifecycle {
     return failures
   }
 
-  private fun dispatch(next: Int, context: ProcessApplicationLifecycleContext): List<Exception> {
-    val failures = mutableListOf<Exception>()
+  private fun dispatch(next: Int, context: ProcessApplicationLifecycleContext): List<Throwable> {
+    val failures = mutableListOf<Throwable>()
     participantsForTransition(next).forEach { participant ->
+      val participantContext = contextFor(participant.getPhase(), context)
       try {
-        participant.onPhase(contextFor(participant.getPhase(), context))
-      } catch (failure: Exception) {
+        participant.onPhase(participantContext)
+      } catch (failure: Throwable) {
+        val starting = next < ProcessApplicationPhase.STOPPING
+        if (starting) {
+          startupFailure = StartupFailure(failure)
+        }
         logParticipantFailure(next, participant, failure)
-        if (next < ProcessApplicationPhase.STOPPING) {
-          startupFailure = failure
+        if (starting) {
           throw failure
         }
         failures += failure
@@ -146,7 +154,7 @@ class DefaultProcessApplicationLifecycle : ProcessApplicationLifecycle {
     if (participantPhase == targetContext.getPhase() && startupFailure == null) {
       targetContext
     } else {
-      ProcessApplicationLifecycleContext(participantPhase, startupFailure)
+      ProcessApplicationLifecycleContext(participantPhase, startupFailure?.contextException)
     }
 
   private fun participantsForTransition(next: Int): List<ProcessApplicationLifecycleParticipant> =
@@ -175,7 +183,7 @@ class DefaultProcessApplicationLifecycle : ProcessApplicationLifecycle {
 
   private fun rejectIfStartupFailed() {
     startupFailure?.let { failure ->
-      throw IllegalStateException("Lifecycle is unusable after a participant failed during startup", failure)
+      throw IllegalStateException("Lifecycle is unusable after a participant failed during startup", failure.original)
     }
   }
 
@@ -185,7 +193,7 @@ class DefaultProcessApplicationLifecycle : ProcessApplicationLifecycle {
     }
   }
 
-  private fun throwIfShutdownFailed(failures: List<Exception>) {
+  private fun throwIfShutdownFailed(failures: List<Throwable>) {
     if (failures.isEmpty()) {
       return
     }
@@ -197,11 +205,15 @@ class DefaultProcessApplicationLifecycle : ProcessApplicationLifecycle {
   private fun logParticipantFailure(
     phase: Int,
     participant: ProcessApplicationLifecycleParticipant,
-    failure: Exception
+    failure: Throwable
   ) {
-    logger.error(failure) {
-      "PROCESS-ENGINE-API-LIFECYCLE-003: Lifecycle phase ${describe(phase)} participant " +
-        "${participant.javaClass.name} failed."
+    try {
+      logger.error(failure) {
+        "PROCESS-ENGINE-API-LIFECYCLE-003: Lifecycle phase ${describe(phase)} participant " +
+          "${participant.javaClass.name} failed."
+      }
+    } catch (_: Throwable) {
+      // Logging is best effort: rendering the throwable must not mask it or interrupt shutdown.
     }
   }
 }
