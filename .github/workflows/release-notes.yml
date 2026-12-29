@@ -26,12 +26,6 @@ jobs:
         VERSION=$(echo ${{ github.event.milestone.title }} | cut -d' ' -f2)
         echo "VERSION=$VERSION" >> $GITHUB_ENV
     - name: Create a Draft Release Notes on GitHub
-      id: create_release
-      uses: actions/create-release@0cb9c9b65d5d1901c1f53e5e66eaf4afd303e70e # v1.1.4
+      run: gh release create "$VERSION" --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$RELEASE_NOTES_FILE"
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # This token is provided by Actions, you do not need to create your own token
-      with:
-        tag_name: ${{ env.VERSION }}
-        release_name:  ${{ env.VERSION }}
-        body_path: ${{ env.RELEASE_NOTES_FILE }}
-        draft: true
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
