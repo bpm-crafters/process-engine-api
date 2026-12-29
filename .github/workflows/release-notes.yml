@@ -20,10 +20,12 @@ jobs:
         OUTPUT_FOLDER: temp_release_notes
         USE_MILESTONE_TITLE: "true"
     - name: Get the name of the created Release Notes file and extract Version
+      env:
+        MILESTONE_TITLE: ${{ github.event.milestone.title }}
       run: |
         RELEASE_NOTES_FILE=$(ls temp_release_notes/*.md | head -n 1)
         echo "RELEASE_NOTES_FILE=$RELEASE_NOTES_FILE" >> $GITHUB_ENV
-        VERSION=$(echo ${{ github.event.milestone.title }} | cut -d' ' -f2)
+        VERSION=$(echo "$MILESTONE_TITLE" | cut -d' ' -f2)
         echo "VERSION=$VERSION" >> $GITHUB_ENV
     - name: Create a Draft Release Notes on GitHub
       run: gh release create "$VERSION" --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$RELEASE_NOTES_FILE"
